@@ -52,7 +52,7 @@ Prefetch(8)
 | テレシネ(出力 240 コマ) | 1.78 秒 | 1.78 秒 | 0.63 秒 |
 | 全コマがコーミング(出力 43 コマ) | 28.9 秒 | — | 2.2 秒 |
 
-コーミングの残るコマは eedi3 が重いので、AVX2 で書き直して単体で約 6 倍にしました。AVX2 のない CPU では元の SSE2 版で動きます。
+コーミングの残るコマは eedi3 が重いので、SSE4.1・AVX・AVX2 で書き直しました。元の SSE2 版と比べ、単体で SSE4.1 が約 5.6 倍、AVX が約 7 倍、AVX2 が約 8 倍です。CPU に合わせて自動で選び、結果は変わりません。
 
 ## 仕組み
 
@@ -68,7 +68,7 @@ Prefetch(8)
 ## 知っておくとよいこと
 
 - 先頭のコマにコーミングが残っていると、TDecimate は全編でマッチ情報を使わず、画の差だけで間引きます。元の関数の挙動をそのまま引き継いでいます。気になる場合は、先頭を数コマ `Trim` してから渡してください。
-- eedi3 の SSE2 版は、画面右端で余白の外を読みます。結果が変わらないよう、AVX2 版もその読み方に合わせました。
+- eedi3 の SSE2 版は、画面右端で余白の外を読みます。結果が変わらないよう、書き直した版もその読み方に合わせました。
 - TDeint には確保した領域の 1 行先を読む不具合があり、まれに落ちます。このプラグインでは直してあります(出力は変わりません)。
 - 試験は Linux の Wine 上で行いました。実機の Windows では未確認です。
 
@@ -99,6 +99,7 @@ Prefetch(8)
 ```
 
 - Remove any script function named `TIVTC24P6`: it takes precedence over an autoloaded plugin. If you cannot, call `TIVTC24P6_TIVTC24P6()` instead.
+- eedi3 has SSE4.1, AVX and AVX2 code, picked to suit the CPU, with the same output.
 - `threads` (default 0) runs the plugin on its own threads. It is only useful when a later `MT_SERIALIZED` filter leaves the CPU idle.
 - Needs 64-bit AviSynth+ 3.6 or later and 8-bit YV12, YV16 or YV24 input, top field first.
 - Tested under Wine, not yet on a real Windows machine.

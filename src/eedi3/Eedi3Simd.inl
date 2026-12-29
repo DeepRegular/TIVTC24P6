@@ -1,5 +1,5 @@
 /*
-**   AVX2 kernel for eedi3, written for TIVTC24P6 (GPL-2.0-or-later).
+**   Vector kernel for eedi3, compiled for SSE4.1, AVX and AVX2, written for TIVTC24P6 (GPL-2.0-or-later).
 **   The algorithm is that of eedi3 by Kevin Stone and of the SSE2 version by
 **   Firesledge; the results are identical bit for bit. What changes is how they
 **   are computed:
@@ -16,18 +16,21 @@
 **   - Only the previous column of path costs is kept, and the backtrack needs
 **     2 bits per line. Everything stays in the L2 cache.
 **
-**   Do not build with fast-math or FMA contraction.
+**   Do not build with fast-math or FMA contraction, and use no standard templates
+**   here: the linker could pick their AVX2 copies for the rest of the plugin.
 */
-#include "Eedi3Avx2.h"
-#include <immintrin.h>
-#include <algorithm>
+#include "Eedi3Simd.h"
+#include "simd256.h"
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
 
 namespace {
 
-enum { L = EEDI3_AVX2_LINES, RING = 128, WIN = 8 };
+inline int imin(int a, int b) { return a < b ? a : b; }
+inline int imax(int a, int b) { return a > b ? a : b; }
+
+enum { L = EEDI3_SIMD_LINES, RING = 128, WIN = 8 };
 
 struct Layout {
   int width, mdis, pad, nu;
@@ -96,8 +99,8 @@ void pack(const uint8_t* const in[16], __m256i* dst, int width, int pad)
   // mirrored margins, as in Eedi3Sse::prepare_lines_8bits (what lies more than
   // nrad pixels outside is computed but never used)
   for (x = 0; x < pad; ++x) {
-    dst[-1 - x] = dst[std::min(x, width - 1)];
-    dst[width + x] = dst[std::max(width - 1 - x, 0)];
+    dst[-1 - x] = dst[imin(x, width - 1)];
+    dst[width + x] = dst[imax(width - 1 - x, 0)];
   }
 }
 
@@ -112,18 +115,16 @@ void margin_overrun(const Layout& m, int width)
   for (int l = 0; l < 3; ++l) // the sums concerned never read the fourth line there
     for (int x = MARGIN; x < m.pad; ++x) {
       const int from = x - 2 * MARGIN;
-      m.src[l][width + x] = m.src[l + 1][std::min(from, width - 1)];
+      m.src[l][width + x] = m.src[l + 1][imin(from, width - 1)];
     }
 }
 
-} // namespace
+size_t workspace_size(int width, int mdis) { return Layout(width, mdis, nullptr).bytes; }
 
-size_t eedi3_avx2_workspace(int width, int mdis) { return Layout(width, mdis, nullptr).bytes; }
-
-void eedi3_avx2_lines(const uint8_t* const p3[16], const uint8_t* const p1[16],
+void interpolate(const uint8_t* const p3[16], const uint8_t* const p1[16],
   const uint8_t* const n1[16], const uint8_t* const n3[16],
   uint8_t* const dst[16], int16_t* const dmap[16], int lines, int width,
-  const Eedi3Avx2Params& prm, void* workspace)
+  const Eedi3SimdParams& prm, void* workspace)
 {
   const int mdis = prm.mdis, nrad = prm.nrad;
   Layout m(width, mdis, workspace);
@@ -158,7 +159,7 @@ void eedi3_avx2_lines(const uint8_t* const p3[16], const uint8_t* const p1[16],
   const __m256 alpha = _mm256_set1_ps(prm.alpha / 3.f);
   const __m256 ab = _mm256_set1_ps((1.0f - prm.alpha - prm.beta) * 0.5f); // v is counted in half pixels
   const __m256 gamma = _mm256_set1_ps(prm.gamma);
-  const __m256 inf = _mm256_set1_ps(std::numeric_limits<float>::infinity());
+  const __m256 inf = _mm256_set1_ps(HUGE_VALF);
   for (auto& c : m.cost)
     for (int i = -4; i < 2 * nu + 4; ++i) c[i] = inf;
 
@@ -166,7 +167,7 @@ void eedi3_avx2_lines(const uint8_t* const p3[16], const uint8_t* const p1[16],
   __m256* cur = m.cost[1];
 
   for (int x = 0; x < width; ++x) {
-    const int umax = std::min(std::min(x, width - 1 - x), mdis);
+    const int umax = imin(imin(x, width - 1 - x), mdis);
     // sums at the new position, for every direction still to be used
     for (int i = 0; i < nu; ++i) {
       const int u = i - mdis, a = x + ahead(u);
@@ -197,7 +198,7 @@ void eedi3_avx2_lines(const uint8_t* const p3[16], const uint8_t* const p1[16],
       const __m256i s = _mm256_add_epi16(_mm256_add_epi16(s0, s1), s2);
       const __m256i ip = _mm256_add_epi16(s1p[x + u], s1n[x - u]);
       const __m256i v = _mm256_add_epi16(absdiff(c1p, ip), absdiff(c1n, ip));
-      const __m256 b = _mm256_set1_ps(prm.beta * float(std::abs(u)));
+      const __m256 b = _mm256_set1_ps(prm.beta * float(abs(u)));
 
       uint32_t choice = 0;
       for (int h = 0; h < 2; ++h) {
@@ -219,9 +220,10 @@ void eedi3_avx2_lines(const uint8_t* const p3[16], const uint8_t* const p1[16],
       back[i] = choice;
     }
     // directions that are not possible in this column
-    for (int e : { mdis - umax - 1, mdis + umax + 1 })
+    const int out[2] = { mdis - umax - 1, mdis + umax + 1 };
+    for (int e : out)
       cur[2 * e] = cur[2 * e + 1] = inf;
-    std::swap(prev, cur);
+    { __m256* const t = prev; prev = cur; cur = t; }
   }
 
   // backtrack and interpolate
@@ -232,12 +234,12 @@ void eedi3_avx2_lines(const uint8_t* const p3[16], const uint8_t* const p1[16],
     int dir = 0;
     for (int x = width - 1; x >= 0; --x) {
       dm[x] = int16_t(dir);
-      const int ad = std::abs(dir);
+      const int ad = abs(dir);
       const int s1 = a1[x + dir] + b1[x - dir];
       if (prm.ucubic && x >= ad * 3 && x <= width - 1 - ad * 3) {
         const int s3 = a3[x + dir * 3] + b3[x - dir * 3];
-        const int v = std::min(std::max((9 * 256 * s1 - 256 * s3 + 8) >> 4, 0), 65535);
-        d[x] = uint8_t(std::min((v + 0x80) >> 8, 255));
+        const int v = imin(imax((9 * 256 * s1 - 256 * s3 + 8) >> 4, 0), 65535);
+        d[x] = uint8_t(imin((v + 0x80) >> 8, 255));
       }
       else
         d[x] = uint8_t((s1 + 1) >> 1);
@@ -248,3 +250,7 @@ void eedi3_avx2_lines(const uint8_t* const p3[16], const uint8_t* const p1[16],
     }
   }
 }
+
+} // namespace
+
+extern const Eedi3Kernel KERNEL = { workspace_size, interpolate };

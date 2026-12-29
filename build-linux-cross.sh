@@ -22,7 +22,7 @@ CL=("$LLVM/clang" --driver-mode=cl --target=x86_64-pc-windows-msvc /nologo /std:
 compile() { # compile <source> [options]
   local src=$1; shift
   local obj="$OBJ/$(echo "${src#src/}" | tr / _).obj"
-  [ "$obj" -nt "$src" ] && [ -z "$(find src include -name '*.h*' -newer "$obj" -print -quit)" ] && return
+  [ "$obj" -nt "$src" ] && [ -z "$(find src include \( -name "*.h*" -o -name "*.inl" \) -newer "$obj" -print -quit)" ] && return
   case "$src" in src/eedi3/eedi3.cpp|src/eedi3/PlanarFrame.cpp|src/nnedi3/*) ;; *) set -- "$@" /DNOMINMAX ;; esac
   "${CL[@]}" "$@" /c "$src" "/Fo$obj"
 }
@@ -30,7 +30,8 @@ fail=0
 for f in src/*.cpp src/{common,tivtc,tdeint,nnedi3,eedi3}/*.cpp; do
   while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-3}" ]; do wait -n || fail=1; done
   case "$f" in
-    *_avx2.cpp|*Avx2.cpp) compile "$f" /clang:-mavx2 & ;;
+    *_avx.cpp) compile "$f" /clang:-mavx & ;;
+    *_avx2.cpp) compile "$f" /clang:-mavx2 & ;;
     *_sse41.cpp|*ASM.cpp|src/tdeint/*|src/tivtc/*) compile "$f" /clang:-msse4.1 & ;;
     *) compile "$f" & ;;
   esac

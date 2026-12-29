@@ -45,8 +45,9 @@ private:
 	float alpha, beta, gamma,  vthresh0, vthresh1, vthresh2;
 	int field, nrad, mdis, vcheck;
 	int16_t *dmapa;
-	bool _sse2_flag, _avx2_flag;
-	void *avx2_work;
+	bool _sse2_flag;
+	const struct Eedi3Kernel *simd; // null: the original code
+	void *simd_work;
 
 	// Array of pointers (one per thread) to the temporary workzone.
 	// Each zone is made of:

@@ -25,7 +25,7 @@
 
 #include <algorithm>
 #include "eedi3.h"
-#include "Eedi3Avx2.h"
+#include "Eedi3Simd.h"
 
 eedi3::eedi3(PClip _child, int _field, bool _dh, bool _Y, bool _U, bool _V, float _alpha,
   float _beta, float _gamma, int _nrad, int _mdis, bool _hp, bool _ucubic, bool _cost3,
@@ -133,13 +133,15 @@ eedi3::eedi3(PClip _child, int _field, bool _dh, bool _Y, bool _U, bool _V, floa
     if (!workspace[i])
       env->ThrowError("eedi3:  malloc failure!\n");
   }
-  // [TIVTC24P6] AVX2 kernel; opt=1 or 2 still selects the original code
-  _avx2_flag = opt == 0 && (cpuFlags & CPUF_AVX2) && !hp && cost3 && !mclip && nrad <= 3 && mdis <= 40;
-  avx2_work = nullptr;
-  if (_avx2_flag)
+  // [TIVTC24P6] vector kernel; opt=1 or 2 still selects the original code
+  simd = nullptr;
+  if (opt == 0 && !hp && cost3 && !mclip && nrad <= 3 && mdis <= 40)
+    simd = cpuFlags & CPUF_AVX2 ? &eedi3_avx2 : cpuFlags & CPUF_AVX ? &eedi3_avx : cpuFlags & CPUF_SSE4_1 ? &eedi3_sse41 : nullptr;
+  simd_work = nullptr;
+  if (simd)
   {
-    avx2_work = _aligned_malloc(eedi3_avx2_workspace(vi.width, mdis), 32);
-    if (!avx2_work)
+    simd_work = _aligned_malloc(simd->workspace(vi.width, mdis), 32);
+    if (!simd_work)
       env->ThrowError("eedi3:  malloc failure!\n");
   }
   if (vcheck > 0 && sclip)
@@ -164,7 +166,7 @@ eedi3::~eedi3()
     _aligned_free(workspace[i]);
   free(workspace);
   _aligned_free(dmapa);
-  _aligned_free(avx2_work);
+  _aligned_free(simd_work);
 }
 
 void expand_mask(bool bmask[], const uint8_t maskp[], int width, int mdis)
@@ -657,8 +659,8 @@ PVideoFrame __stdcall eedi3::GetFrame(int n, IScriptEnvironment *env)
       mpitch = mcpPF->GetPitch(b);
     }
 
-    // [TIVTC24P6] AVX2
-    if (_avx2_flag)
+    // [TIVTC24P6] vector kernel
+    if (simd)
     {
       srcp += MARGIN_V * spitch;
       dstp += field_n * dpitch;
@@ -667,14 +669,14 @@ PVideoFrame __stdcall eedi3::GetFrame(int n, IScriptEnvironment *env)
       const int plane_hs = (plane_h + field_n) >> 1; // Number of existing source lines
       const int plane_hi = plane_h - plane_hs;       // Number of interpolated lines
       const uint8_t *const exist = srcp + spitch * (1 - field_n) + MARGIN_H;
-      const Eedi3Avx2Params prm = { alpha, beta, gamma, nrad, mdis, ucubic };
-      for (int off = 0; off < plane_hi; off += EEDI3_AVX2_LINES)
+      const Eedi3SimdParams prm = { alpha, beta, gamma, nrad, mdis, ucubic };
+      for (int off = 0; off < plane_hi; off += EEDI3_SIMD_LINES)
       {
-        const uint8_t *in[4][EEDI3_AVX2_LINES];
-        uint8_t *out[EEDI3_AVX2_LINES];
-        int16_t *dir[EEDI3_AVX2_LINES];
-        const int lines = std::min<int>(EEDI3_AVX2_LINES, plane_hi - off);
-        for (int i = 0; i < EEDI3_AVX2_LINES; ++i)
+        const uint8_t *in[4][EEDI3_SIMD_LINES];
+        uint8_t *out[EEDI3_SIMD_LINES];
+        int16_t *dir[EEDI3_SIMD_LINES];
+        const int lines = std::min<int>(EEDI3_SIMD_LINES, plane_hi - off);
+        for (int i = 0; i < EEDI3_SIMD_LINES; ++i)
         {
           const int line = off + (std::min)(i, lines - 1);
           for (int k = 0; k < 4; ++k)
@@ -688,7 +690,7 @@ PVideoFrame __stdcall eedi3::GetFrame(int n, IScriptEnvironment *env)
           out[i] = dstp + line * dpitch * 2;
           dir[i] = dmapa + line * dpitch;
         }
-        eedi3_avx2_lines(in[0], in[1], in[2], in[3], out, dir, lines, plane_w, prm, avx2_work);
+        simd->lines(in[0], in[1], in[2], in[3], out, dir, lines, plane_w, prm, simd_work);
       }
       srcp += field_n * spitch;
     }
